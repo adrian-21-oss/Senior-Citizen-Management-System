@@ -1,5 +1,6 @@
 // THIS IS THE BACKEND SERVER (Node.js + Express + PostgreSQL) FOR THE SENIOR CITIZEN MANAGEMENT SYSTEM (SCMS)
-// YOU WILL PUT YOUR BACKEND ROUTES HERE. THE FRONTEND IS IN THE "public" FOLDER, AND IT USES AJAX TO CALL THESE ROUTES.
+// YOU WILL PUT YOUR BACKEND ROUTES HERE. THE FRONTEND IS IN THE "public" FOLDER...
+// server.js
 
 
 const express = require('express');
@@ -209,4 +210,120 @@ app.post('/api/benefits/release', async (req, res) => {
         client.release();
     }
 });
+
+
+
+
+
+
+
+
+// BRO MAO NI UPDATED -- ADD BENEFITS
+
+// 4) List every senior so the admin can pick who receives the new benefit
+//    GET /api/benefits/seniors
+app.get('/api/benefits/seniors', async (req, res) => {
+    try {
+        const result = await pool.query(
+            `SELECT senior_id,
+                    CONCAT_WS(' ', first_name, NULLIF(middle_name, ''), last_name) AS full_name,
+                    status
+             FROM senior_citizen
+             ORDER BY last_name, first_name`
+        );
+        res.json({ seniors: result.rows });
+    } catch (err) {
+        console.error('Load seniors error:', err);
+        res.status(500).json({ error: 'Could not load the list of seniors.' });
+    }
+});
+
+// 5) Create a benefit for this year and assign it (as 'Available') to the selected seniors
+//    POST /api/benefits/add
+//    body: { benefit_name, period_description, amount, senior_ids: ['SC-2026-0001', ...] }
+app.post('/api/benefits/add', async (req, res) => {
+    const benefit_name = String(req.body.benefit_name || '').trim();
+    const period_description = String(req.body.period_description || '').trim();
+    const amount = Math.round(Number(req.body.amount) * 100) / 100;
+    const { senior_ids } = req.body;
+
+    if (!benefit_name || benefit_name.length > 50) {
+        return res.status(400).json({ error: 'Enter a benefit name (up to 50 characters).' });
+    }
+    if (!period_description || period_description.length > 50) {
+        return res.status(400).json({ error: 'Enter a period or description (up to 50 characters).' });
+    }
+    if (!Number.isFinite(amount) || amount <= 0 || amount > 99999999.99) {
+        return res.status(400).json({ error: 'Enter a valid amount greater than zero.' });
+    }
+    if (!Array.isArray(senior_ids) || senior_ids.length === 0) {
+        return res.status(400).json({ error: 'Select at least one senior.' });
+    }
+
+    const ids = [...new Set(senior_ids.map(String))];
+    const year = benefitYear();
+
+    const client = await pool.connect();
+    try {
+        await client.query('BEGIN');
+
+        // Don't create the same benefit twice in one year
+        const dup = await client.query(
+            `SELECT 1 FROM benefit
+             WHERE benefit_year = $1
+               AND LOWER(benefit_name) = LOWER($2)
+               AND LOWER(period_description) = LOWER($3)`,
+            [year, benefit_name, period_description]
+        );
+        if (dup.rowCount > 0) {
+            throw Object.assign(
+                new Error('This benefit and period already exists for this year.'),
+                { status: 409 }
+            );
+        }
+
+        const created = await client.query(
+            `INSERT INTO benefit (benefit_name, period_description, benefit_year, amount)
+             VALUES ($1, $2, $3, $4)
+             RETURNING benefit_id`,
+            [benefit_name, period_description, year, amount]
+        );
+        const benefitId = created.rows[0].benefit_id;
+
+        // One 'Available' row per selected senior (only seniors that really exist)
+        const assigned = await client.query(
+            `INSERT INTO benefit_transaction (senior_id, benefit_id, benefit_year, claim_status)
+             SELECT senior_id, $1, $2, 'Available'
+             FROM senior_citizen
+             WHERE senior_id = ANY($3::varchar[])`,
+            [benefitId, year, ids]
+        );
+        if (assigned.rowCount !== ids.length) {
+            throw Object.assign(
+                new Error('One or more selected seniors were not found. Reopen Add Benefits and try again.'),
+                { status: 400 }
+            );
+        }
+
+        await client.query('COMMIT');
+        res.json({ success: true, benefit_id: benefitId, added: assigned.rowCount });
+    } catch (err) {
+        await client.query('ROLLBACK');
+        if (err.status) {
+            return res.status(err.status).json({ error: err.message });
+        }
+        console.error('Add benefit error:', err);
+        res.status(500).json({ error: 'Benefit could not be added. Nothing was saved.' });
+    } finally {
+        client.release();
+    }
+});
+
+
+
+
+
+
+
+
    app.use('/api', require('./scms-routes'));
