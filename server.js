@@ -219,7 +219,6 @@ app.post('/api/benefits/release', async (req, res) => {
 
 
 // BRO MAO NI UPDATED -- ADD BENEFITS
-
 // 4) List every senior so the admin can pick who receives the new benefit
 //    GET /api/benefits/seniors
 app.get('/api/benefits/seniors', async (req, res) => {
@@ -292,11 +291,12 @@ app.post('/api/benefits/add', async (req, res) => {
 
         // One 'Available' row per selected senior (only seniors that really exist)
         const assigned = await client.query(
-            `INSERT INTO benefit_transaction (senior_id, benefit_id, benefit_year, claim_status)
-             SELECT senior_id, $1, $2, 'Available'
+            `INSERT INTO benefit_transaction
+                    (senior_id, benefit_id, benefit_year, admin_id, claim_status, amount_released)
+             SELECT senior_id, $1, $2, $3, 'Available', 0
              FROM senior_citizen
-             WHERE senior_id = ANY($3::varchar[])`,
-            [benefitId, year, ids]
+             WHERE senior_id = ANY($4::varchar[])`,
+            [benefitId, year, ADMIN_ID, ids]
         );
         if (assigned.rowCount !== ids.length) {
             throw Object.assign(
@@ -318,7 +318,6 @@ app.post('/api/benefits/add', async (req, res) => {
         client.release();
     }
 });
-
 
 
 
